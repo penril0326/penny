@@ -1,0 +1,14 @@
+services:
+  expense:
+    build: .
+    image: expense-tracker:latest
+    container_name: expense-tracker
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=Asia/Taipei
+      # 想加密碼保護就取消註解（瀏覽器會跳出帳密視窗，帳號隨便填）
+      # - APP_PASSWORD=change-me

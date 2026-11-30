@@ -1,0 +1,10 @@
+{
+  "name": "expense-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "A tiny self-hosted monthly expense tracker (Node.js + SQLite, zero dependencies)",
+  "engines": { "node": ">=22.13" },
+  "scripts": { "start": "node server.js" }
+}
