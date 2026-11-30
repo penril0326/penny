@@ -1,5 +1,6 @@
 // penny — 零依賴：Node 內建 http + node:sqlite
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -264,6 +265,7 @@ function send(res, status, data, headers = {}) {
   const body = typeof data === 'string' ? data : JSON.stringify(data);
   res.writeHead(status, {
     'Content-Type': typeof data === 'string' ? 'text/plain; charset=utf-8' : 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
     ...headers,
   });
   res.end(body);
@@ -556,13 +558,42 @@ route('GET', '/api/export.csv', ({ res }) => {
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
 
-function serveStatic(pathname, res) {
+// 快取策略：
+// - index.html 裡的 /app.js、/style.css 會被換成帶版本號的網址（內容雜湊），檔案一改網址就變，
+//   瀏覽器、手機主畫面 app、Cloudflare 都不會拿到舊檔。
+// - HTML / JS / CSS / manifest 一律 no-cache（每次向伺服器確認，沒變就回 304）。
+// - 圖示很少變，快取一天。
+const ASSET_VERSION = crypto.createHash('sha256')
+  .update(fs.readFileSync(path.join(PUBLIC_DIR, 'app.js')))
+  .update(fs.readFileSync(path.join(PUBLIC_DIR, 'style.css')))
+  .digest('hex').slice(0, 10);
+const INDEX_HTML = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8')
+  .replace('href="/style.css"', `href="/style.css?v=${ASSET_VERSION}"`)
+  .replace('src="/app.js"', `src="/app.js?v=${ASSET_VERSION}"`);
+
+function cacheControl(ext) {
+  if (['.png', '.svg'].includes(ext)) return 'public, max-age=86400';
+  return 'no-cache';
+}
+
+function serveStatic(req, pathname, res) {
   const file = path.normalize(path.join(PUBLIC_DIR, pathname === '/' ? 'index.html' : pathname));
   if (!file.startsWith(PUBLIC_DIR)) return send(res, 403, 'forbidden');
+  const ext = path.extname(file);
+  const respond = (data) => {
+    const etag = '"' + crypto.createHash('sha1').update(data).digest('base64url') + '"';
+    const headers = { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': cacheControl(ext), ETag: etag };
+    if (req.headers['if-none-match'] === etag) {
+      res.writeHead(304, headers);
+      return res.end();
+    }
+    res.writeHead(200, headers);
+    res.end(data);
+  };
+  if (file === path.join(PUBLIC_DIR, 'index.html')) return respond(Buffer.from(INDEX_HTML));
   fs.readFile(file, (err, data) => {
     if (err) return send(res, 404, 'not found');
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
-    res.end(data);
+    respond(data);
   });
 }
 
@@ -582,7 +613,7 @@ http.createServer(async (req, res) => {
       return send(res, 401, 'unauthorized', { 'WWW-Authenticate': 'Basic realm="penny"' });
     }
     const url = new URL(req.url, 'http://localhost');
-    if (!url.pathname.startsWith('/api/')) return serveStatic(decodeURIComponent(url.pathname), res);
+    if (!url.pathname.startsWith('/api/')) return serveStatic(req, decodeURIComponent(url.pathname), res);
 
     for (const r of routes) {
       if (r.method !== req.method) continue;
