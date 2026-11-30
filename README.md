@@ -30,6 +30,10 @@ Early results are mixed. The charts are beautiful, though, and she says the dark
 
 - **Monthly ledger**: add, edit and delete expenses for each month. See the monthly total,
   the change from last month, the daily average and a per-category breakdown.
+- **Subcategories & split bills**: every category can have subcategories (e.g. 餐飲 › 午餐).
+  One expense can be split into several line items, such as a rent bill made up of
+  rent, a management fee and utilities. The total is the sum of its items and counts toward
+  the main category, and the category breakdown expands to show each item.
 - **Recurring expenses**: define fixed monthly costs such as rent, phone bills and
   subscriptions, then add them to any month with one click. They are never added twice.
 - **Trends**: a bar chart of your spending over the last 12 months.
@@ -121,7 +125,7 @@ penny exposes a small JSON API, which the frontend uses.
 | Method              | Endpoint                               | Description                                   |
 |---------------------|----------------------------------------|-----------------------------------------------|
 | `GET`               | `/api/expenses?month=YYYY-MM`          | List the expenses for a month                 |
-| `POST`              | `/api/expenses`                        | Create an expense `{date, amount, category_id, note}` |
+| `POST`              | `/api/expenses`                        | Create an expense `{date, category_id, note, amount}` or `{..., items: [{category_id, amount}]}` |
 | `PUT` / `DELETE`    | `/api/expenses/:id`                    | Update or delete an expense                   |
 | `GET`               | `/api/summary?month=YYYY-MM`           | Monthly total, previous month's total, per-category totals |
 | `GET`               | `/api/trend?month=YYYY-MM&months=12`   | Totals per month                              |
@@ -148,12 +152,19 @@ penny/
 
 ## Data model
 
-- **categories**: `id, name, color, sort_order, archived`
-- **expenses**: `id, date, amount, category_id, note, recurring_id, created_at`
-- **recurring**: `id, name, amount, category_id, day_of_month, active`
+- **categories**: `id, name, color, sort_order, archived, parent_id` (two levels: main category → subcategory)
+- **expenses**: `id, date, amount, category_id, note, recurring_id, created_at` (`category_id` is always a main category)
+- **expense_items**: `id, expense_id, category_id, amount` (optional line items, each a subcategory of the expense's category; `amount` of the expense is their sum)
+- **recurring** / **recurring_items**: the same shape for monthly templates
 
 If a recurring expense's day is later than the last day of a month (for example the 31st
 in November), it is recorded on that month's last day.
+
+### Migrations
+
+The schema version is stored in SQLite's `PRAGMA user_version`. On startup, penny applies any
+pending migrations in `server.js`. Before upgrading a database that already holds data, it
+writes a backup next to it (`expense.db.bak-v<old>-<timestamp>`).
 
 ## Contributing
 

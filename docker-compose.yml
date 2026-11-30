@@ -1,14 +1,21 @@
 services:
-  expense:
+  penny:
     build: .
-    image: expense-tracker:latest
-    container_name: expense-tracker
+    image: penny:latest
+    container_name: penny
     restart: unless-stopped
     ports:
+      # 左邊是 NAS（主機）上的 port，被占用的話改左邊就好，例如 "8380:3000"
       - "3000:3000"
     volumes:
+      # 資料庫放在專案資料夾的 data/ 底下，重建容器不會遺失
       - ./data:/data
     environment:
       - TZ=Asia/Taipei
-      # 想加密碼保護就取消註解（瀏覽器會跳出帳密視窗，帳號隨便填）
+      # 暫時的密碼保護（瀏覽器會跳出帳密視窗，帳號隨便填）。開放外網前建議先打開。
       # - APP_PASSWORD=change-me
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/healthz"]
+      interval: 60s
+      timeout: 5s
+      retries: 3

@@ -1,4 +1,4 @@
-// 簡易記帳 App — 零依賴：Node 內建 http + node:sqlite
+// penny — 零依賴：Node 內建 http + node:sqlite
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,6 +13,9 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 const db = new DatabaseSync(DB_PATH);
+
+// ---------- schema ----------
+// 版本 0：最初的資料表。之後的變更一律寫成 MIGRATIONS，靠 PRAGMA user_version 記錄目前版本。
 db.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
@@ -37,8 +40,8 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS expenses (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     date         TEXT NOT NULL,              -- YYYY-MM-DD
-    amount       INTEGER NOT NULL,           -- 新台幣，整數元
-    category_id  INTEGER NOT NULL REFERENCES categories(id),
+    amount       INTEGER NOT NULL,           -- 新台幣，整數元；有細項時 = 細項加總
+    category_id  INTEGER NOT NULL REFERENCES categories(id),  -- 一律是大項
     note         TEXT NOT NULL DEFAULT '',
     recurring_id INTEGER REFERENCES recurring(id) ON DELETE SET NULL,
     created_at   TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
@@ -46,15 +49,99 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(date);
 `);
 
-// 第一次啟動時建立預設分類
 if (db.prepare('SELECT COUNT(*) AS n FROM categories').get().n === 0) {
   const ins = db.prepare('INSERT INTO categories (name, color, sort_order) VALUES (?, ?, ?)');
   [
-    ['房租/房貸', '#6366f1'], ['水電瓦斯', '#0ea5e9'], ['電信網路', '#14b8a6'],
-    ['餐飲', '#f59e0b'], ['交通', '#22c55e'], ['日用品', '#a855f7'],
-    ['保險', '#ef4444'], ['訂閱服務', '#ec4899'], ['醫療', '#f97316'], ['其他', '#64748b'],
+    ['房租/房貸', '#8b9cf7'], ['水電瓦斯', '#6cc6e6'], ['電信網路', '#5ed3b4'],
+    ['餐飲', '#ffb36b'], ['交通', '#9ad672'], ['日用品', '#c49af2'],
+    ['保險', '#ff8f9c'], ['訂閱服務', '#f7a3d0'], ['醫療', '#ffd166'], ['其他', '#b0b8c4'],
   ].forEach(([n, c], i) => ins.run(n, c, i));
 }
+
+const DEFAULT_SUBCATEGORIES = {
+  '房租/房貸': ['房租', '管理費', '水費', '電費', '瓦斯'],
+  '水電瓦斯': ['水費', '電費', '瓦斯'],
+  '電信網路': ['手機', '網路'],
+  '餐飲': ['早餐', '午餐', '晚餐', '飲料', '外送'],
+  '交通': ['捷運/公車', '加油', '停車', '計程車'],
+  '日用品': ['超市', '藥妝'],
+  '保險': ['壽險', '醫療險', '車險'],
+  '訂閱服務': ['影音', '音樂', '雲端'],
+  '醫療': ['看診', '藥品'],
+};
+
+const MIGRATIONS = [
+  // v1：子分類（categories.parent_id）+ 支出 / 固定開銷的細項
+  () => {
+    db.exec(`
+      CREATE TABLE categories_new (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        name       TEXT NOT NULL,
+        color      TEXT NOT NULL DEFAULT '#888888',
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        archived   INTEGER NOT NULL DEFAULT 0,
+        parent_id  INTEGER REFERENCES categories(id)
+      );
+      INSERT INTO categories_new (id, name, color, sort_order, archived)
+        SELECT id, name, color, sort_order, archived FROM categories;
+      DROP TABLE categories;
+      ALTER TABLE categories_new RENAME TO categories;
+      CREATE UNIQUE INDEX idx_categories_name ON categories(COALESCE(parent_id, 0), name);
+      CREATE INDEX idx_categories_parent ON categories(parent_id);
+
+      CREATE TABLE expense_items (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        expense_id  INTEGER NOT NULL REFERENCES expenses(id) ON DELETE CASCADE,
+        category_id INTEGER NOT NULL REFERENCES categories(id),
+        amount      INTEGER NOT NULL
+      );
+      CREATE INDEX idx_expense_items_expense ON expense_items(expense_id);
+
+      CREATE TABLE recurring_items (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        recurring_id INTEGER NOT NULL REFERENCES recurring(id) ON DELETE CASCADE,
+        category_id  INTEGER NOT NULL REFERENCES categories(id),
+        amount       INTEGER NOT NULL
+      );
+      CREATE INDEX idx_recurring_items_recurring ON recurring_items(recurring_id);
+    `);
+    const parent = db.prepare('SELECT id, color FROM categories WHERE name = ? AND parent_id IS NULL');
+    const ins = db.prepare('INSERT OR IGNORE INTO categories (name, color, sort_order, parent_id) VALUES (?, ?, ?, ?)');
+    for (const [pName, subs] of Object.entries(DEFAULT_SUBCATEGORIES)) {
+      const p = parent.get(pName);
+      if (p) subs.forEach((s, i) => ins.run(s, p.color, i, p.id));
+    }
+  },
+];
+
+function migrate() {
+  const current = db.prepare('PRAGMA user_version').get().user_version;
+  if (current >= MIGRATIONS.length) return;
+  // 升級前先備份（有資料才需要）
+  if (db.prepare('SELECT COUNT(*) AS n FROM expenses').get().n > 0) {
+    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+    const backup = `${DB_PATH}.bak-v${current}-${stamp}`;
+    db.exec(`VACUUM INTO '${backup.replace(/'/g, "''")}'`);
+    console.log(`資料庫備份：${backup}`);
+  }
+  db.exec('PRAGMA foreign_keys = OFF');
+  try {
+    for (let v = current; v < MIGRATIONS.length; v++) {
+      db.exec('BEGIN');
+      try {
+        MIGRATIONS[v]();
+        db.exec(`PRAGMA user_version = ${v + 1}`);
+        db.exec('COMMIT');
+        console.log(`資料庫已升級到 v${v + 1}`);
+      } catch (e) { db.exec('ROLLBACK'); throw e; }
+    }
+    const bad = db.prepare('PRAGMA foreign_key_check').all();
+    if (bad.length) throw new Error('foreign key check failed: ' + JSON.stringify(bad));
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON');
+  }
+}
+migrate();
 
 // ---------- helpers ----------
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -64,6 +151,7 @@ class HttpError extends Error {
   constructor(status, msg) { super(msg); this.status = status; }
 }
 const bad = (msg) => { throw new HttpError(400, msg); };
+const notFound = () => { throw new HttpError(404, 'not found'); };
 
 function currentMonth() {
   const d = new Date();
@@ -87,10 +175,38 @@ function parseAmount(v) {
   if (!Number.isFinite(n) || n <= 0) bad('金額需為正數');
   return Math.round(n);
 }
-function parseCategory(v) {
-  const id = Number(v);
-  if (!db.prepare('SELECT 1 FROM categories WHERE id = ?').get(id)) bad('分類不存在');
-  return id;
+const getCategory = db.prepare('SELECT * FROM categories WHERE id = ?');
+
+// 支出 / 固定開銷的分類一律是大項
+function parseTopCategory(v) {
+  const c = getCategory.get(Number(v));
+  if (!c) bad('分類不存在');
+  if (c.parent_id !== null) bad('請選擇大項分類');
+  return c.id;
+}
+
+// 細項：分類必須是該大項底下的子分類
+function parseItems(items, parentId) {
+  if (items === undefined || items === null) return [];
+  if (!Array.isArray(items)) bad('items 格式錯誤');
+  return items.map((it) => {
+    const c = getCategory.get(Number(it.category_id));
+    if (!c || c.parent_id !== parentId) bad('細項必須是所選大項底下的子分類');
+    return { category_id: c.id, amount: parseAmount(it.amount) };
+  });
+}
+
+// 共用：主檔欄位 + 細項 → 總額
+function withItems(body) {
+  const category_id = parseTopCategory(body.category_id);
+  const items = parseItems(body.items, category_id);
+  const amount = items.length ? items.reduce((s, i) => s + i.amount, 0) : parseAmount(body.amount);
+  return { category_id, items, amount };
+}
+
+function tx(fn) {
+  db.exec('BEGIN');
+  try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; }
 }
 
 async function readBody(req) {
@@ -120,73 +236,120 @@ const route = (method, pattern, handler) => {
   routes.push({ method, re, keys, handler });
 };
 
-// 分類
+// 分類（大項 + 子分類，parent_id 區分）
 route('GET', '/api/categories', () =>
   db.prepare('SELECT * FROM categories ORDER BY archived, sort_order, id').all());
 
 route('POST', '/api/categories', ({ body }) => {
   const name = String(body.name || '').trim() || bad('請輸入分類名稱');
-  const max = db.prepare('SELECT COALESCE(MAX(sort_order), 0) AS m FROM categories').get().m;
+  let parentId = null;
+  let color = body.color || '#888888';
+  if (body.parent_id) {
+    const p = getCategory.get(Number(body.parent_id));
+    if (!p || p.parent_id !== null) bad('只能在大項底下新增子分類');
+    parentId = p.id;
+    color = p.color;
+  }
+  const max = db.prepare('SELECT COALESCE(MAX(sort_order), -1) AS m FROM categories WHERE parent_id IS ?').get(parentId).m;
   try {
-    const r = db.prepare('INSERT INTO categories (name, color, sort_order) VALUES (?, ?, ?)')
-      .run(name, body.color || '#888888', max + 1);
+    const r = db.prepare('INSERT INTO categories (name, color, sort_order, parent_id) VALUES (?, ?, ?, ?)')
+      .run(name, color, max + 1, parentId);
     return { id: Number(r.lastInsertRowid) };
   } catch { bad('分類名稱重複'); }
 });
 
 route('PUT', '/api/categories/:id', ({ params, body }) => {
-  const cur = db.prepare('SELECT * FROM categories WHERE id = ?').get(params.id)
-    || (() => { throw new HttpError(404, 'not found'); })();
+  const cur = getCategory.get(params.id) || notFound();
+  const color = body.color ?? cur.color;
   try {
-    db.prepare('UPDATE categories SET name = ?, color = ?, sort_order = ?, archived = ? WHERE id = ?').run(
-      String(body.name ?? cur.name).trim() || cur.name,
-      body.color ?? cur.color,
-      Number(body.sort_order ?? cur.sort_order),
-      body.archived === undefined ? cur.archived : (body.archived ? 1 : 0),
-      params.id,
-    );
-  } catch { bad('分類名稱重複'); }
+    tx(() => {
+      db.prepare('UPDATE categories SET name = ?, color = ?, sort_order = ?, archived = ? WHERE id = ?').run(
+        String(body.name ?? cur.name).trim() || cur.name,
+        color,
+        Number(body.sort_order ?? cur.sort_order),
+        body.archived === undefined ? cur.archived : (body.archived ? 1 : 0),
+        params.id,
+      );
+      // 子分類跟著大項的顏色
+      if (cur.parent_id === null) db.prepare('UPDATE categories SET color = ? WHERE parent_id = ?').run(color, params.id);
+    });
+  } catch (e) {
+    if (e instanceof HttpError) throw e;
+    bad('分類名稱重複');
+  }
   return { ok: true };
 });
 
 route('DELETE', '/api/categories/:id', ({ params }) => {
+  const cur = getCategory.get(params.id) || notFound();
+  const ids = [cur.id, ...db.prepare('SELECT id FROM categories WHERE parent_id = ?').all(cur.id).map((r) => r.id)];
+  const marks = ids.map(() => '?').join(',');
   const used = db.prepare(`SELECT
-      (SELECT COUNT(*) FROM expenses WHERE category_id = ?) +
-      (SELECT COUNT(*) FROM recurring WHERE category_id = ?) AS n`).get(params.id, params.id).n;
+      (SELECT COUNT(*) FROM expenses WHERE category_id IN (${marks})) +
+      (SELECT COUNT(*) FROM expense_items WHERE category_id IN (${marks})) +
+      (SELECT COUNT(*) FROM recurring WHERE category_id IN (${marks})) +
+      (SELECT COUNT(*) FROM recurring_items WHERE category_id IN (${marks})) AS n`).get(...ids, ...ids, ...ids, ...ids).n;
   if (used > 0) {
-    db.prepare('UPDATE categories SET archived = 1 WHERE id = ?').run(params.id);
+    db.prepare('UPDATE categories SET archived = 1 WHERE id = ?').run(cur.id);
     return { ok: true, archived: true };
   }
-  db.prepare('DELETE FROM categories WHERE id = ?').run(params.id);
+  tx(() => {
+    db.prepare('DELETE FROM categories WHERE parent_id = ?').run(cur.id);
+    db.prepare('DELETE FROM categories WHERE id = ?').run(cur.id);
+  });
   return { ok: true };
 });
 
 // 支出
+function attachItems(rows, table, fk) {
+  if (!rows.length) return rows;
+  const items = db.prepare(`
+    SELECT i.${fk} AS owner, i.category_id, i.amount, c.name AS category_name
+    FROM ${table} i JOIN categories c ON c.id = i.category_id
+    WHERE i.${fk} IN (${rows.map(() => '?').join(',')})
+    ORDER BY i.id`).all(...rows.map((r) => r.id));
+  const by = {};
+  for (const it of items) (by[it.owner] ||= []).push({ category_id: it.category_id, category_name: it.category_name, amount: it.amount });
+  return rows.map((r) => ({ ...r, items: by[r.id] || [] }));
+}
+
 route('GET', '/api/expenses', ({ query }) => {
   const [from, to] = monthRange(query.get('month') || currentMonth());
-  return db.prepare(`
+  const rows = db.prepare(`
     SELECT e.*, c.name AS category_name, c.color AS category_color
     FROM expenses e JOIN categories c ON c.id = e.category_id
     WHERE e.date BETWEEN ? AND ?
     ORDER BY e.date DESC, e.id DESC`).all(from, to);
+  return attachItems(rows, 'expense_items', 'expense_id');
 });
 
 function expenseFields(body) {
   const date = String(body.date || '');
   if (!DATE_RE.test(date)) bad('日期格式需為 YYYY-MM-DD');
-  return [date, parseAmount(body.amount), parseCategory(body.category_id), String(body.note || '').trim()];
+  return { date, note: String(body.note || '').trim(), ...withItems(body) };
 }
+const insItem = db.prepare('INSERT INTO expense_items (expense_id, category_id, amount) VALUES (?, ?, ?)');
 
 route('POST', '/api/expenses', ({ body }) => {
-  const r = db.prepare('INSERT INTO expenses (date, amount, category_id, note) VALUES (?, ?, ?, ?)')
-    .run(...expenseFields(body));
-  return { id: Number(r.lastInsertRowid) };
+  const f = expenseFields(body);
+  return tx(() => {
+    const r = db.prepare('INSERT INTO expenses (date, amount, category_id, note) VALUES (?, ?, ?, ?)')
+      .run(f.date, f.amount, f.category_id, f.note);
+    const id = Number(r.lastInsertRowid);
+    f.items.forEach((it) => insItem.run(id, it.category_id, it.amount));
+    return { id };
+  });
 });
 
 route('PUT', '/api/expenses/:id', ({ params, body }) => {
-  const r = db.prepare('UPDATE expenses SET date = ?, amount = ?, category_id = ?, note = ? WHERE id = ?')
-    .run(...expenseFields(body), params.id);
-  if (r.changes === 0) throw new HttpError(404, 'not found');
+  const f = expenseFields(body);
+  tx(() => {
+    const r = db.prepare('UPDATE expenses SET date = ?, amount = ?, category_id = ?, note = ? WHERE id = ?')
+      .run(f.date, f.amount, f.category_id, f.note, params.id);
+    if (r.changes === 0) notFound();
+    db.prepare('DELETE FROM expense_items WHERE expense_id = ?').run(params.id);
+    f.items.forEach((it) => insItem.run(params.id, it.category_id, it.amount));
+  });
   return { ok: true };
 });
 
@@ -195,7 +358,7 @@ route('DELETE', '/api/expenses/:id', ({ params }) => {
   return { ok: true };
 });
 
-// 月統計
+// 月統計：大項各自統計（整筆金額算在大項），children 是大項底下的細項拆分
 route('GET', '/api/summary', ({ query }) => {
   const month = query.get('month') || currentMonth();
   const [from, to] = monthRange(month);
@@ -207,6 +370,23 @@ route('GET', '/api/summary', ({ query }) => {
     FROM expenses e JOIN categories c ON c.id = e.category_id
     WHERE e.date BETWEEN ? AND ?
     GROUP BY c.id ORDER BY total DESC`).all(from, to);
+  const subs = db.prepare(`
+    SELECT e.category_id AS parent, c.id, c.name, SUM(i.amount) AS total
+    FROM expense_items i
+    JOIN expenses e ON e.id = i.expense_id
+    JOIN categories c ON c.id = i.category_id
+    WHERE e.date BETWEEN ? AND ?
+    GROUP BY e.category_id, c.id ORDER BY total DESC`).all(from, to);
+  const unsplit = db.prepare(`
+    SELECT e.category_id AS parent, SUM(e.amount) AS total
+    FROM expenses e
+    WHERE e.date BETWEEN ? AND ? AND NOT EXISTS (SELECT 1 FROM expense_items i WHERE i.expense_id = e.id)
+    GROUP BY e.category_id`).all(from, to);
+  for (const c of byCategory) {
+    c.children = subs.filter((s) => s.parent === c.id).map(({ id, name, total: t }) => ({ id, name, total: t }));
+    const rest = unsplit.find((u) => u.parent === c.id);
+    if (rest && c.children.length) c.children.push({ id: null, name: '未分細項', total: rest.total });
+  }
   const pending = db.prepare(`
     SELECT COUNT(*) AS n FROM recurring r WHERE r.active = 1 AND NOT EXISTS (
       SELECT 1 FROM expenses e WHERE e.recurring_id = r.id AND e.date BETWEEN ? AND ?)`).get(from, to).n;
@@ -216,6 +396,7 @@ route('GET', '/api/summary', ({ query }) => {
 // 近 N 個月趨勢
 route('GET', '/api/trend', ({ query }) => {
   const end = query.get('month') || currentMonth();
+  monthRange(end);
   const n = Math.min(Math.max(Number(query.get('months')) || 12, 1), 60);
   const start = shiftMonth(end, -(n - 1));
   const rows = db.prepare(`
@@ -229,28 +410,40 @@ route('GET', '/api/trend', ({ query }) => {
   });
 });
 
-// 固定開銷
-route('GET', '/api/recurring', () => db.prepare(`
+// 固定開銷（也可以有細項，例如房租繳費單 = 房租 + 管理費 + 水電）
+route('GET', '/api/recurring', () => attachItems(db.prepare(`
   SELECT r.*, c.name AS category_name, c.color AS category_color
   FROM recurring r JOIN categories c ON c.id = r.category_id
-  ORDER BY r.active DESC, r.day_of_month, r.id`).all());
+  ORDER BY r.active DESC, r.day_of_month, r.id`).all(), 'recurring_items', 'recurring_id'));
 
 function recurringFields(body) {
   const name = String(body.name || '').trim() || bad('請輸入名稱');
   const day = Number(body.day_of_month || 1);
   if (!Number.isInteger(day) || day < 1 || day > 31) bad('扣款日需為 1–31');
-  return [name, parseAmount(body.amount), parseCategory(body.category_id), day, body.active === false ? 0 : 1];
+  return { name, day, active: body.active === false ? 0 : 1, ...withItems(body) };
 }
+const insRecItem = db.prepare('INSERT INTO recurring_items (recurring_id, category_id, amount) VALUES (?, ?, ?)');
 
 route('POST', '/api/recurring', ({ body }) => {
-  const r = db.prepare('INSERT INTO recurring (name, amount, category_id, day_of_month, active) VALUES (?, ?, ?, ?, ?)')
-    .run(...recurringFields(body));
-  return { id: Number(r.lastInsertRowid) };
+  const f = recurringFields(body);
+  return tx(() => {
+    const r = db.prepare('INSERT INTO recurring (name, amount, category_id, day_of_month, active) VALUES (?, ?, ?, ?, ?)')
+      .run(f.name, f.amount, f.category_id, f.day, f.active);
+    const id = Number(r.lastInsertRowid);
+    f.items.forEach((it) => insRecItem.run(id, it.category_id, it.amount));
+    return { id };
+  });
 });
 
 route('PUT', '/api/recurring/:id', ({ params, body }) => {
-  db.prepare('UPDATE recurring SET name = ?, amount = ?, category_id = ?, day_of_month = ?, active = ? WHERE id = ?')
-    .run(...recurringFields(body), params.id);
+  const f = recurringFields(body);
+  tx(() => {
+    const r = db.prepare('UPDATE recurring SET name = ?, amount = ?, category_id = ?, day_of_month = ?, active = ? WHERE id = ?')
+      .run(f.name, f.amount, f.category_id, f.day, f.active, params.id);
+    if (r.changes === 0) notFound();
+    db.prepare('DELETE FROM recurring_items WHERE recurring_id = ?').run(params.id);
+    f.items.forEach((it) => insRecItem.run(params.id, it.category_id, it.amount));
+  });
   return { ok: true };
 });
 
@@ -259,36 +452,40 @@ route('DELETE', '/api/recurring/:id', ({ params }) => {
   return { ok: true };
 });
 
-// 把啟用中的固定開銷套用到指定月份（已套用過的會略過）
+// 把啟用中的固定開銷套用到指定月份（已套用過的會略過），細項一起複製
 route('POST', '/api/recurring/apply', ({ body }) => {
   const month = body.month || currentMonth();
   const [from, to] = monthRange(month);
-  const items = db.prepare(`
+  const items = attachItems(db.prepare(`
     SELECT * FROM recurring r WHERE r.active = 1 AND NOT EXISTS (
-      SELECT 1 FROM expenses e WHERE e.recurring_id = r.id AND e.date BETWEEN ? AND ?)`).all(from, to);
+      SELECT 1 FROM expenses e WHERE e.recurring_id = r.id AND e.date BETWEEN ? AND ?)`).all(from, to),
+  'recurring_items', 'recurring_id');
   const ins = db.prepare('INSERT INTO expenses (date, amount, category_id, note, recurring_id) VALUES (?, ?, ?, ?, ?)');
   const last = daysInMonth(month);
-  db.exec('BEGIN');
-  try {
+  tx(() => {
     for (const r of items) {
       const day = String(Math.min(r.day_of_month, last)).padStart(2, '0');
-      ins.run(`${month}-${day}`, r.amount, r.category_id, r.name, r.id);
+      const id = Number(ins.run(`${month}-${day}`, r.amount, r.category_id, r.name, r.id).lastInsertRowid);
+      r.items.forEach((it) => insItem.run(id, it.category_id, it.amount));
     }
-    db.exec('COMMIT');
-  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  });
   return { added: items.length };
 });
 
 // CSV 匯出（全部資料）
 route('GET', '/api/export.csv', ({ res }) => {
-  const rows = db.prepare(`
-    SELECT e.date, c.name AS category, e.amount, e.note
-    FROM expenses e JOIN categories c ON c.id = e.category_id ORDER BY e.date, e.id`).all();
+  const rows = attachItems(db.prepare(`
+    SELECT e.id, e.date, c.name AS category, e.amount, e.note
+    FROM expenses e JOIN categories c ON c.id = e.category_id ORDER BY e.date, e.id`).all(), 'expense_items', 'expense_id');
   const esc = (v) => `"${String(v).replace(/"/g, '""')}"`;
-  const csv = '﻿日期,分類,金額,備註\n' + rows.map((r) => [r.date, r.category, r.amount, r.note].map(esc).join(',')).join('\n');
+  const csv = '﻿日期,分類,金額,細項,備註\n' + rows.map((r) => [
+    r.date, r.category, r.amount,
+    r.items.map((i) => `${i.category_name} ${i.amount}`).join('; '),
+    r.note,
+  ].map(esc).join(',')).join('\n');
   res.writeHead(200, {
     'Content-Type': 'text/csv; charset=utf-8',
-    'Content-Disposition': `attachment; filename="expenses-${new Date().toISOString().slice(0, 10)}.csv"`,
+    'Content-Disposition': `attachment; filename="penny-${new Date().toISOString().slice(0, 10)}.csv"`,
   });
   res.end(csv);
   return undefined;
@@ -319,8 +516,9 @@ function authorized(req) {
 
 http.createServer(async (req, res) => {
   try {
+    if (req.url === '/healthz') return send(res, 200, 'ok'); // 給 Docker healthcheck 用，不需驗證
     if (!authorized(req)) {
-      return send(res, 401, 'unauthorized', { 'WWW-Authenticate': 'Basic realm="expense"' });
+      return send(res, 401, 'unauthorized', { 'WWW-Authenticate': 'Basic realm="penny"' });
     }
     const url = new URL(req.url, 'http://localhost');
     if (!url.pathname.startsWith('/api/')) return serveStatic(decodeURIComponent(url.pathname), res);
@@ -340,6 +538,6 @@ http.createServer(async (req, res) => {
     if (!(e instanceof HttpError)) console.error(e);
     send(res, e.status || 500, { error: e.status ? e.message : 'server error' });
   }
-}).listen(PORT, () => console.log(`記帳 App running on http://0.0.0.0:${PORT}  (db: ${DB_PATH})`));
+}).listen(PORT, () => console.log(`penny running on http://0.0.0.0:${PORT}  (db: ${DB_PATH})`));
 
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { db.close(); process.exit(0); });

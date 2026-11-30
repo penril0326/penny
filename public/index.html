@@ -3,124 +3,171 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#4f46e5" />
+  <meta name="theme-color" content="#e3f5ee" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <title>記帳</title>
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="penny" />
+  <title>penny</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="icon" href="/icons/icon-192.png" type="image/png" sizes="192x192" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700&display=swap" />
   <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
-  <header class="topbar">
-    <button class="icon-btn" id="prevMonth" aria-label="上個月">‹</button>
-    <h1 id="monthLabel">—</h1>
-    <button class="icon-btn" id="nextMonth" aria-label="下個月">›</button>
+  <header class="top">
+    <div class="wrap top-row">
+      <a class="brand" href="/" aria-label="penny 首頁"><span class="coin" aria-hidden="true">p</span>penny</a>
+      <nav class="tabs" aria-label="頁面">
+        <button type="button" data-tab="ledger" class="active">記帳</button>
+        <button type="button" data-tab="recurring">固定開銷</button>
+        <button type="button" data-tab="trend">趨勢</button>
+        <button type="button" data-tab="settings">分類</button>
+      </nav>
+      <div class="month-nav" id="monthNav">
+        <button type="button" class="round" id="prevMonth" aria-label="上個月">‹</button>
+        <span id="monthLabel">—</span>
+        <button type="button" class="round" id="nextMonth" aria-label="下個月">›</button>
+      </div>
+    </div>
+
+    <div class="wrap hero" id="hero">
+      <div class="hero-total">
+        <span class="hero-label" id="heroLabel">本月支出</span>
+        <div class="big"><span class="cur">NT$</span><span id="statTotal">0</span></div>
+      </div>
+      <dl class="hero-stats">
+        <div><dt>較上月</dt><dd id="statCompare">—</dd></div>
+        <div><dt>日均</dt><dd id="statDaily">—</dd></div>
+        <div><dt>筆數</dt><dd id="statCount">0</dd></div>
+      </dl>
+    </div>
   </header>
 
-  <nav class="tabs">
-    <button data-tab="ledger" class="active">記帳</button>
-    <button data-tab="recurring">固定開銷</button>
-    <button data-tab="trend">趨勢</button>
-    <button data-tab="settings">分類</button>
-  </nav>
-
-  <main>
+  <main class="wrap">
     <!-- 記帳 -->
     <section id="tab-ledger" class="tab active">
-      <div class="cards">
-        <div class="card stat">
-          <span class="label">本月支出</span>
-          <span class="value" id="statTotal">0</span>
-          <span class="sub" id="statCompare"></span>
-        </div>
-        <div class="card stat">
-          <span class="label">筆數</span>
-          <span class="value" id="statCount">0</span>
-          <span class="sub" id="statDaily"></span>
-        </div>
-      </div>
-
       <div class="banner" id="recurringBanner" hidden>
-        <span>本月還有 <b id="pendingCount">0</b> 筆固定開銷尚未記錄</span>
-        <button class="btn small" id="applyRecurring">一鍵帶入</button>
+        <span>這個月還有 <b id="pendingCount">0</b> 筆固定開銷沒記</span>
+        <button type="button" class="btn small" id="applyRecurring">一鍵帶入</button>
       </div>
 
-      <div class="card">
-        <h2>分類佔比</h2>
-        <div id="breakdown" class="breakdown"></div>
-      </div>
+      <div class="ledger">
+        <div class="col col-a">
+          <div class="panel cal-panel">
+            <div class="panel-head">
+              <h2>每日支出</h2>
+              <button type="button" class="link" id="clearDay" hidden>顯示整月</button>
+            </div>
+            <div class="cal-week" aria-hidden="true"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div>
+            <div class="cal" id="calendar"></div>
+          </div>
 
-      <form class="card form" id="expenseForm">
-        <h2 id="formTitle">新增支出</h2>
-        <input type="hidden" name="id" />
-        <div class="row">
-          <label>日期<input type="date" name="date" required /></label>
-          <label>金額<input type="number" name="amount" inputmode="numeric" min="1" step="1" required placeholder="0" /></label>
+          <div class="panel cat-panel">
+            <div class="panel-head"><h2>錢花去哪了</h2></div>
+            <div class="share" id="shareBar"></div>
+            <div id="breakdown" class="breakdown"></div>
+          </div>
         </div>
-        <label>分類<select name="category_id" required></select></label>
-        <label>備註<input type="text" name="note" maxlength="100" placeholder="選填" /></label>
-        <div class="actions">
-          <button type="button" class="btn ghost" id="cancelEdit" hidden>取消</button>
-          <button type="submit" class="btn">儲存</button>
-        </div>
-      </form>
 
-      <div class="card">
-        <h2>明細</h2>
-        <ul id="expenseList" class="list"></ul>
+        <div class="col col-b">
+          <form class="panel entry" id="expenseForm" autocomplete="off">
+            <div class="panel-head">
+              <h2 id="formTitle">記一筆</h2>
+              <button type="button" class="link" id="cancelEdit" hidden>取消編輯</button>
+            </div>
+            <input type="hidden" id="expId" />
+            <label class="amount-field">
+              <span class="cur">NT$</span>
+              <input type="number" id="expAmount" inputmode="numeric" min="1" step="1" required placeholder="0" aria-label="金額" />
+            </label>
+            <div class="picker" id="expPicker"></div>
+            <div class="row">
+              <label class="field"><span>日期</span><input type="date" id="expDate" required /></label>
+              <label class="field grow"><span>備註</span><input type="text" id="expNote" maxlength="100" placeholder="選填" /></label>
+            </div>
+            <div class="actions">
+              <button type="button" class="btn danger" id="deleteExpense" hidden>刪除</button>
+              <button type="submit" class="btn primary" id="saveExpense">記下來</button>
+            </div>
+          </form>
+
+          <div class="panel list-panel">
+            <div class="panel-head"><h2 id="listTitle">明細</h2></div>
+            <ul id="expenseList" class="list"></ul>
+          </div>
+        </div>
       </div>
     </section>
 
     <!-- 固定開銷 -->
     <section id="tab-recurring" class="tab">
-      <p class="hint">設定每月固定的開銷（房租、電信、訂閱…），之後每個月可以在「記帳」頁一鍵帶入。</p>
-      <form class="card form" id="recurringForm">
-        <h2 id="recurringFormTitle">新增固定開銷</h2>
-        <input type="hidden" name="id" />
-        <label>名稱<input type="text" name="name" required maxlength="50" placeholder="例如：房租" /></label>
-        <div class="row">
-          <label>金額<input type="number" name="amount" inputmode="numeric" min="1" step="1" required /></label>
-          <label>每月幾號<input type="number" name="day_of_month" min="1" max="31" value="1" required /></label>
+      <div class="two">
+        <form class="panel" id="recurringForm" autocomplete="off">
+          <div class="panel-head">
+            <h2 id="recurringFormTitle">新增固定開銷</h2>
+            <button type="button" class="link" id="cancelRecurring" hidden>取消編輯</button>
+          </div>
+          <p class="hint">房租、電信、訂閱這類每月都會有的支出。設定好之後，記帳頁會提醒你一鍵帶入。</p>
+          <input type="hidden" id="recId" />
+          <label class="field"><span>名稱</span><input type="text" id="recName" required maxlength="50" placeholder="例如：房租" /></label>
+          <div class="row">
+            <label class="field grow"><span id="recAmountLabel">金額</span><input type="number" id="recAmount" inputmode="numeric" min="1" step="1" required /></label>
+            <label class="field"><span>每月幾號</span><input type="number" id="recDay" min="1" max="31" value="1" required /></label>
+          </div>
+          <div class="field"><span>分類</span><div class="picker" id="recPicker"></div></div>
+          <label class="check"><input type="checkbox" id="recActive" checked /> 啟用</label>
+          <div class="actions">
+            <button type="button" class="btn danger" id="deleteRecurring" hidden>刪除</button>
+            <button type="submit" class="btn primary">儲存</button>
+          </div>
+        </form>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h2>每月固定</h2>
+            <span class="head-figure" id="recurringTotal">NT$ 0</span>
+          </div>
+          <ul id="recurringList" class="list"></ul>
         </div>
-        <label>分類<select name="category_id" required></select></label>
-        <label class="check"><input type="checkbox" name="active" checked /> 啟用</label>
-        <div class="actions">
-          <button type="button" class="btn ghost" id="cancelRecurring" hidden>取消</button>
-          <button type="submit" class="btn">儲存</button>
-        </div>
-      </form>
-      <div class="card">
-        <h2>清單 <span class="muted" id="recurringTotal"></span></h2>
-        <ul id="recurringList" class="list"></ul>
       </div>
     </section>
 
     <!-- 趨勢 -->
     <section id="tab-trend" class="tab">
-      <div class="card">
-        <h2>近 12 個月支出</h2>
-        <div id="trendChart" class="trend"></div>
-        <p class="muted" id="trendAvg"></p>
+      <div class="panel">
+        <div class="panel-head"><h2 id="trendTitle">近 12 個月</h2></div>
+        <div class="trend-stats" id="trendStats"></div>
+        <div class="trend" id="trendChart"></div>
       </div>
     </section>
 
     <!-- 分類設定 -->
     <section id="tab-settings" class="tab">
-      <form class="card form inline" id="categoryForm">
-        <input type="color" name="color" value="#6366f1" aria-label="顏色" />
-        <input type="text" name="name" required maxlength="20" placeholder="新分類名稱" />
-        <button type="submit" class="btn">新增</button>
-      </form>
-      <div class="card">
-        <h2>分類</h2>
-        <ul id="categoryList" class="list"></ul>
-      </div>
-      <div class="card">
-        <h2>資料</h2>
-        <a class="btn ghost" href="/api/export.csv">匯出 CSV</a>
+      <div class="two">
+        <div class="panel">
+          <div class="panel-head"><h2>分類</h2></div>
+          <form class="add-cat" id="categoryForm" autocomplete="off">
+            <input type="color" id="catColor" value="#34b98c" aria-label="顏色" />
+            <input type="text" id="catName" required maxlength="20" placeholder="新分類名稱" aria-label="新分類名稱" />
+            <button type="submit" class="btn primary">新增</button>
+          </form>
+          <ul id="categoryList" class="list"></ul>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><h2>資料</h2></div>
+          <p class="hint">所有紀錄都存在 NAS 上的 <code>data/expense.db</code>。匯出的 CSV 可以直接用 Excel 開。</p>
+          <a class="btn" href="/api/export.csv">匯出 CSV</a>
+        </div>
       </div>
     </section>
   </main>
 
-  <div id="toast" class="toast" hidden></div>
+  <div id="toast" class="toast" role="status" hidden></div>
   <script src="/app.js"></script>
 </body>
 </html>
