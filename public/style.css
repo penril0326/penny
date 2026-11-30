@@ -274,3 +274,19 @@ input[type=number] { -moz-appearance: textfield; }
   .cat-row.child { padding-left: 20px; }
   .split-row { grid-template-columns: minmax(0, 1fr) minmax(0, 7em) 32px; }
 }
+
+/* ---------- 幣別 ---------- */
+.hero-top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 2px; }
+.view-cur { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; background: light-dark(rgb(23 51 43 / 0.06), rgb(255 255 255 / 0.06)); }
+.view-cur button { border: 0; background: transparent; color: var(--band-soft); padding: 4px 12px; border-radius: 999px; font-size: 13px; cursor: pointer; white-space: nowrap; }
+.view-cur button b { font: 500 13px/1 var(--num); margin-left: 4px; }
+.view-cur button[aria-selected=true] { background: var(--raised); color: var(--band-ink); font-weight: 600; box-shadow: 0 1px 3px rgb(23 51 43 / 0.12); }
+.view-cur.on-light { background: var(--surface); }
+.view-cur.on-light button { color: var(--muted); }
+.view-cur.on-light button[aria-selected=true] { color: var(--ink); }
+.cur-toggle { display: inline-flex; flex-shrink: 0; gap: 2px; padding: 3px; border-radius: 10px; background: var(--surface); align-self: center; }
+.cur-toggle button { border: 0; background: transparent; color: var(--muted); min-width: 44px; min-height: 34px; padding: 0 10px; border-radius: 8px; font: 600 15px/1 var(--num); cursor: pointer; }
+.cur-toggle button[aria-checked=true] { background: var(--accent); color: var(--on-accent); }
+.cur-toggle button:focus-visible, .view-cur button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cur-toggle.boxed { align-self: flex-start; padding: 4px; min-height: 42px; }
+.amount-field { align-items: center; }

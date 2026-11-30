@@ -4,7 +4,19 @@
   const $$ = (s, el = document) => [...el.querySelectorAll(s)];
   const pad = (n) => String(n).padStart(2, '0');
   const num = (n) => Number(n).toLocaleString('zh-TW');
-  const fmt = (n) => 'NT$ ' + num(n);
+  // 幣別：每筆支出各自記幣別；統計時不同幣別分開算，不會相加
+  const CURRENCIES = { JPY: { sym: '¥', label: '日圓' }, TWD: { sym: 'NT$', label: '台幣' } };
+  const CUR_KEYS = Object.keys(CURRENCIES);
+  const symOf = (c) => (CURRENCIES[c] || CURRENCIES.JPY).sym;
+  // c 省略時用目前統計的幣別
+  const fmt = (n, c = state.view) => {
+    const s = symOf(c);
+    return (n < 0 ? '-' : '') + s + (s.length > 1 ? ' ' : '') + num(Math.abs(n));
+  };
+  const stored = (k, fallback) => {
+    const v = localStorage.getItem(k);
+    return CUR_KEYS.includes(v) ? v : fallback;
+  };
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const safeColor = (c) => (/^#[0-9a-f]{3,8}$/i.test(c) ? c : '#888888');
   const WEEK = '日一二三四五六';
@@ -19,8 +31,9 @@
     day: null,           // 選取的日期（篩選明細）
     categories: [],
     expenses: {},        // id -> expense
-    recurring: {},
     expanded: new Set(), // 分類佔比中展開的大項
+    view: stored('penny.view', 'JPY'),         // 統計（總額 / 月曆 / 分類 / 趨勢）用哪個幣別
+    entryCur: stored('penny.currency', 'JPY'), // 記帳表單預設幣別：記住這台裝置上次用的
   };
 
   // ---------- utils ----------
@@ -70,8 +83,46 @@
     return `<div class="split-line">${row.items.map((i) => `${esc(i.category_name)} <b>${num(i.amount)}</b>`).join('<span class="sep">·</span>')}</div>`;
   }
 
+  // ---------- 幣別按鈕（記帳表單） ----------
+  function makeCurToggle(root, onChange = () => {}) {
+    let value = 'JPY';
+    function render() {
+      root.innerHTML = CUR_KEYS.map((c) => `
+        <button type="button" role="radio" aria-checked="${c === value}" data-cur="${c}" title="${CURRENCIES[c].label}">${symOf(c)}</button>`).join('');
+    }
+    root.addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b || b.dataset.cur === value) return;
+      value = b.dataset.cur;
+      render();
+      onChange(value);
+    });
+    render();
+    return {
+      get value() { return value; },
+      set(c) { value = CUR_KEYS.includes(c) ? c : 'JPY'; render(); },
+    };
+  }
+
+  // ---------- 統計幣別切換（總額旁 / 趨勢頁） ----------
+  function renderViewCur(el, totals) {
+    el.innerHTML = CUR_KEYS.map((c) => `
+      <button type="button" role="tab" aria-selected="${c === state.view}" data-cur="${c}">
+        ${CURRENCIES[c].label}${totals ? ` <b>${fmt(totals[c]?.total || 0, c)}</b>` : ''}
+      </button>`).join('');
+  }
+  function bindViewCur(el) {
+    el.addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (!b || b.dataset.cur === state.view) return;
+      state.view = b.dataset.cur;
+      localStorage.setItem('penny.view', state.view);
+      refresh();
+    });
+  }
+
   // ---------- 分類選擇器：大項 → 細項（選填）→ 拆成多項 ----------
-  function makePicker(root, amountInput, onModeChange = () => {}) {
+  function makePicker(root, amountInput, onModeChange = () => {}, getCur = () => state.view) {
     const st = { parent: null, mode: 'single', sub: null, rows: [], keep: new Set() };
 
     const visibleChildren = () => childrenOf(st.parent).filter((c) => !c.archived || st.keep.has(c.id));
@@ -83,7 +134,7 @@
       amountInput.classList.toggle('locked', split);
       if (split) amountInput.value = sum() || '';
       const tot = $('.split-total', root);
-      if (tot) tot.textContent = fmt(sum());
+      if (tot) tot.textContent = fmt(sum(), getCur());
     }
 
     function render() {
@@ -115,7 +166,7 @@
             </div>`).join('')}
             <div class="split-foot">
               <button type="button" class="link" data-act="add">＋ 新增一項</button>
-              <span>合計 <b class="split-total">${fmt(sum())}</b></span>
+              <span>合計 <b class="split-total">${fmt(sum(), getCur())}</b></span>
             </div>
           </div>`;
         }
@@ -208,16 +259,18 @@
     };
   }
 
-  const expPicker = makePicker($('#expPicker'), $('#expAmount'));
-  const recPicker = makePicker($('#recPicker'), $('#recAmount'), (mode) => {
-    $('#recAmountLabel').textContent = mode === 'split' ? '金額（自動加總）' : '金額';
+  const expCur = makeCurToggle($('#expCur'), (c) => {
+    if (!$('#expId').value) { state.entryCur = c; localStorage.setItem('penny.currency', c); }
+    expPicker.render();
   });
+  const expPicker = makePicker($('#expPicker'), $('#expAmount'), undefined, () => expCur.value);
+  bindViewCur($('#viewCur'));
+  bindViewCur($('#trendCur'));
 
   // ---------- 分類設定 ----------
   async function loadCategories() {
     state.categories = await api('/api/categories');
     expPicker.render();
-    recPicker.render();
   }
 
   function catRow(c, child) {
@@ -299,21 +352,21 @@
   // ---------- 記帳 ----------
   async function loadLedger() {
     const [summary, expenses] = await Promise.all([
-      api(`/api/summary?month=${state.month}`),
+      api(`/api/summary?month=${state.month}&currency=${state.view}`),
       api(`/api/expenses?month=${state.month}`),
     ]);
     state.expenses = Object.fromEntries(expenses.map((e) => [e.id, e]));
     if (state.day && !state.day.startsWith(state.month)) state.day = null;
     renderHero(summary);
-    renderCalendar(expenses);
+    renderCalendar(expenses.filter((e) => e.currency === state.view));
     renderBreakdown(summary);
     renderList(expenses);
-    $('#recurringBanner').hidden = summary.pendingRecurring === 0;
-    $('#pendingCount').textContent = summary.pendingRecurring;
   }
 
   function renderHero(s) {
     $('#heroLabel').textContent = `${Number(state.month.slice(5))} 月支出`;
+    renderViewCur($('#viewCur'), s.currencies);
+    $('#heroSym').textContent = symOf(state.view);
     $('#statTotal').textContent = num(s.total);
     $('#statCount').textContent = `${s.count} 筆`;
     const cmp = $('#statCompare');
@@ -404,15 +457,20 @@
       $('#expenseList').innerHTML = `<li class="empty">${state.day ? '這天沒有支出' : '還沒有任何紀錄，從上面記第一筆吧'}</li>`;
       return;
     }
+    // 當天小計：不同幣別分開寫
     const totals = {};
-    items.forEach((e) => { totals[e.date] = (totals[e.date] || 0) + e.amount; });
+    items.forEach((e) => {
+      const t = (totals[e.date] ||= {});
+      t[e.currency] = (t[e.currency] || 0) + e.amount;
+    });
+    const dayTotal = (d) => CUR_KEYS.filter((c) => totals[d][c]).map((c) => fmt(totals[d][c], c)).join(' · ');
     const editing = $('#expId').value;
     let last = '';
     $('#expenseList').innerHTML = items.map((e) => {
       let head = '';
       if (e.date !== last) {
         last = e.date;
-        head = `<li class="date-head"><span>${shortDate(e.date)}（${weekday(e.date)}）</span><b>${fmt(totals[e.date])}</b></li>`;
+        head = `<li class="date-head"><span>${shortDate(e.date)}（${weekday(e.date)}）</span><b>${dayTotal(e.date)}</b></li>`;
       }
       const title = e.note || (e.items.length === 1 ? e.items[0].category_name : e.category_name);
       return head + `
@@ -423,7 +481,7 @@
             <div class="meta">${itemsMeta(e)}</div>
             ${itemsLine(e)}
           </div>
-          <span class="amount">${fmt(e.amount)}</span>
+          <span class="amount">${fmt(e.amount, e.currency)}</span>
         </li>`;
     }).join('');
   }
@@ -433,6 +491,7 @@
     $('#expAmount').value = '';
     $('#expNote').value = '';
     $('#expDate').value = defaultDate();
+    expCur.set(state.entryCur);
     expPicker.reset();
     $('#formTitle').textContent = '記一筆';
     $('#saveExpense').textContent = '記下來';
@@ -448,6 +507,7 @@
     $('#expAmount').value = e.amount;
     $('#expDate').value = e.date;
     $('#expNote').value = e.note;
+    expCur.set(e.currency);
     expPicker.set(e.category_id, e.items);
     $('#formTitle').textContent = '編輯這筆';
     $('#saveExpense').textContent = '儲存';
@@ -463,10 +523,10 @@
     try {
       const v = expPicker.value();
       if (!(v.amount > 0)) throw new Error('請輸入金額');
-      const body = { date: $('#expDate').value, note: $('#expNote').value, ...v };
+      const body = { date: $('#expDate').value, note: $('#expNote').value, currency: expCur.value, ...v };
       if (id) await api(`/api/expenses/${id}`, { method: 'PUT', body });
       else await api('/api/expenses', { method: 'POST', body });
-      toast(id ? '已更新' : `已記下 ${fmt(Math.round(v.amount))}`);
+      toast(id ? '已更新' : `已記下 ${fmt(Math.round(v.amount), body.currency)}`);
       const keepDate = body.date;
       resetExpenseForm();
       if (keepDate.startsWith(state.month)) $('#expDate').value = keepDate;
@@ -479,7 +539,7 @@
 
   $('#deleteExpense').addEventListener('click', async () => {
     const e = state.expenses[$('#expId').value];
-    if (!e || !confirm(`刪除這筆 ${fmt(e.amount)}（${e.note || e.category_name}）？`)) return;
+    if (!e || !confirm(`刪除這筆 ${fmt(e.amount, e.currency)}（${e.note || e.category_name}）？`)) return;
     await api(`/api/expenses/${e.id}`, { method: 'DELETE' });
     toast('已刪除');
     resetExpenseForm();
@@ -508,95 +568,6 @@
     loadLedger();
   });
 
-  $('#applyRecurring').addEventListener('click', async () => {
-    const r = await api('/api/recurring/apply', { method: 'POST', body: { month: state.month } });
-    toast(`已帶入 ${r.added} 筆固定開銷`);
-    await loadLedger();
-  });
-
-  // ---------- 固定開銷 ----------
-  async function loadRecurring() {
-    const items = await api('/api/recurring');
-    state.recurring = Object.fromEntries(items.map((r) => [r.id, r]));
-    const active = items.filter((r) => r.active);
-    $('#recurringTotal').textContent = fmt(active.reduce((s, r) => s + r.amount, 0));
-    const editing = $('#recId').value;
-    $('#recurringList').innerHTML = items.length ? items.map((r) => `
-      <li class="item ${r.active ? '' : 'inactive'} ${String(r.id) === editing ? 'editing' : ''}" data-id="${r.id}" style="--c:${safeColor(r.category_color)}" tabindex="0">
-        <span class="ico"><span class="dot"></span></span>
-        <div>
-          <div class="title">${esc(r.name)}${r.active ? '' : '<span class="tag">停用</span>'}</div>
-          <div class="meta">每月 ${r.day_of_month} 號 · ${itemsMeta(r)}</div>
-          ${itemsLine(r)}
-        </div>
-        <span class="amount">${fmt(r.amount)}</span>
-      </li>`).join('') : '<li class="empty">還沒有設定固定開銷</li>';
-  }
-
-  function resetRecurringForm() {
-    $('#recId').value = '';
-    $('#recName').value = '';
-    $('#recAmount').value = '';
-    $('#recDay').value = 1;
-    $('#recActive').checked = true;
-    recPicker.reset();
-    $('#recurringFormTitle').textContent = '新增固定開銷';
-    $('#cancelRecurring').hidden = true;
-    $('#deleteRecurring').hidden = true;
-    $$('#recurringList .editing').forEach((li) => li.classList.remove('editing'));
-  }
-
-  function editRecurring(id) {
-    const r = state.recurring[id];
-    if (!r) return;
-    $('#recId').value = r.id;
-    $('#recName').value = r.name;
-    $('#recAmount').value = r.amount;
-    $('#recDay').value = r.day_of_month;
-    $('#recActive').checked = !!r.active;
-    recPicker.set(r.category_id, r.items);
-    $('#recurringFormTitle').textContent = '編輯固定開銷';
-    $('#cancelRecurring').hidden = false;
-    $('#deleteRecurring').hidden = false;
-    $$('#recurringList .item').forEach((li) => li.classList.toggle('editing', li.dataset.id === String(id)));
-    $('#recurringForm').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  }
-
-  $('#recurringForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const id = $('#recId').value;
-    try {
-      const v = recPicker.value();
-      if (!(v.amount > 0)) throw new Error('請輸入金額');
-      const body = {
-        name: $('#recName').value,
-        day_of_month: Number($('#recDay').value),
-        active: $('#recActive').checked,
-        ...v,
-      };
-      if (id) await api(`/api/recurring/${id}`, { method: 'PUT', body });
-      else await api('/api/recurring', { method: 'POST', body });
-      toast('已儲存');
-      resetRecurringForm();
-      await loadRecurring();
-    } catch (err) { toast(err.message); }
-  });
-
-  $('#cancelRecurring').addEventListener('click', resetRecurringForm);
-
-  $('#deleteRecurring').addEventListener('click', async () => {
-    const r = state.recurring[$('#recId').value];
-    if (!r || !confirm(`刪除固定開銷「${r.name}」？已經記錄的支出不受影響。`)) return;
-    await api(`/api/recurring/${r.id}`, { method: 'DELETE' });
-    resetRecurringForm();
-    await loadRecurring();
-  });
-
-  $('#recurringList').addEventListener('click', (e) => {
-    const li = e.target.closest('.item');
-    if (li) editRecurring(li.dataset.id);
-  });
-
   // ---------- 趨勢 ----------
   let trendData = [];
   const trendAvg = () => {
@@ -605,7 +576,8 @@
   };
 
   async function loadTrend() {
-    trendData = await api(`/api/trend?month=${state.month}&months=12`);
+    trendData = await api(`/api/trend?month=${state.month}&months=12&currency=${state.view}`);
+    renderViewCur($('#trendCur'));
     const data = trendData;
     const withData = data.filter((d) => d.total > 0);
     const sum = data.reduce((s, d) => s + d.total, 0);
@@ -658,7 +630,6 @@
     $('#monthNav').style.visibility = ['ledger', 'trend'].includes(state.tab) ? 'visible' : 'hidden';
     try {
       if (state.tab === 'ledger') await loadLedger();
-      else if (state.tab === 'recurring') await loadRecurring();
       else if (state.tab === 'trend') await loadTrend();
       else if (state.tab === 'settings') renderCategoryList();
     } catch (err) { toast('載入失敗：' + err.message); }
@@ -689,6 +660,6 @@
     } catch (err) { toast('載入失敗：' + err.message); }
     resetExpenseForm();
     const tab = new URLSearchParams(location.search).get('tab');
-    switchTab(['ledger', 'recurring', 'trend', 'settings'].includes(tab) ? tab : 'ledger');
+    switchTab(['ledger', 'trend', 'settings'].includes(tab) ? tab : 'ledger');
   })();
 }

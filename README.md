@@ -23,8 +23,8 @@ Early results are mixed. The charts are beautiful, though, and she says the dark
 > The author accepts no responsibility for any marital disputes caused by this software
 > (see the *"AS IS, WITHOUT WARRANTY OF ANY KIND"* clause in the [LICENSE](LICENSE)).
 
-> **Note:** The user interface is currently in Traditional Chinese (繁體中文),
-> and amounts are recorded as whole numbers (designed for TWD).
+> **Note:** The user interface is currently in Traditional Chinese (繁體中文).
+> Amounts are whole numbers. Each expense is recorded in JPY or TWD, and totals are kept separate per currency.
 
 ## Features
 
@@ -172,7 +172,7 @@ penny/
 ## Data model
 
 - **categories**: `id, name, color, sort_order, archived, parent_id` (two levels: main category → subcategory)
-- **expenses**: `id, date, amount, category_id, note, recurring_id, created_at` (`category_id` is always a main category)
+- **expenses**: `id, date, amount, currency, category_id, note, recurring_id, created_at` (`currency` is `JPY` or `TWD`; `category_id` is always a main category)
 - **expense_items**: `id, expense_id, category_id, amount` (optional line items, each a subcategory of the expense's category; `amount` of the expense is their sum)
 - **recurring** / **recurring_items**: the same shape for monthly templates
 

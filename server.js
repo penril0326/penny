@@ -40,7 +40,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS expenses (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     date         TEXT NOT NULL,              -- YYYY-MM-DD
-    amount       INTEGER NOT NULL,           -- 新台幣，整數元；有細項時 = 細項加總
+    amount       INTEGER NOT NULL,           -- 整數金額（幣別見 settings.currency）；有細項時 = 細項加總
     category_id  INTEGER NOT NULL REFERENCES categories(id),  -- 一律是大項
     note         TEXT NOT NULL DEFAULT '',
     recurring_id INTEGER REFERENCES recurring(id) ON DELETE SET NULL,
@@ -112,7 +112,48 @@ const MIGRATIONS = [
       if (p) subs.forEach((s, i) => ins.run(s, p.color, i, p.id));
     }
   },
+
+  // v2：設定（幣別，預設日圓）+「寵物」大項 +「房租/房貸 › 手續費」
+  () => {
+    db.exec(`
+      CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO settings (key, value) VALUES ('currency', 'JPY');
+    `);
+    const parent = db.prepare('SELECT id, color, sort_order FROM categories WHERE name = ? AND parent_id IS NULL');
+    const insSub = db.prepare(`INSERT OR IGNORE INTO categories (name, color, sort_order, parent_id)
+      VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM categories WHERE parent_id = ?), ?)`);
+
+    if (!parent.get('寵物')) {
+      // 放在「其他」前面
+      const other = parent.get('其他');
+      const order = other ? other.sort_order : db.prepare('SELECT COALESCE(MAX(sort_order), -1) + 1 AS n FROM categories WHERE parent_id IS NULL').get().n;
+      if (other) db.prepare('UPDATE categories SET sort_order = sort_order + 1 WHERE parent_id IS NULL AND sort_order >= ?').run(order);
+      db.prepare('INSERT INTO categories (name, color, sort_order) VALUES (?, ?, ?)').run('寵物', '#d4a373', order);
+    }
+    const pet = parent.get('寵物');
+    ['飼料', '貓砂', '零食', '保健', '醫療', '用品'].forEach((s) => insSub.run(s, pet.color, pet.id, pet.id));
+
+    const rent = parent.get('房租/房貸');
+    if (rent) insSub.run('手續費', rent.color, rent.id, rent.id);
+  },
+
+  // v3：每筆支出 / 固定開銷各自記錄幣別（既有資料視為日圓）；拿掉韓元
+  () => {
+    db.exec(`
+      ALTER TABLE expenses ADD COLUMN currency TEXT NOT NULL DEFAULT 'JPY';
+      ALTER TABLE recurring ADD COLUMN currency TEXT NOT NULL DEFAULT 'JPY';
+      CREATE INDEX idx_expenses_currency_date ON expenses(currency, date);
+      UPDATE settings SET value = 'JPY' WHERE key = 'currency' AND value NOT IN ('JPY', 'TWD');
+    `);
+  },
 ];
+
+const CURRENCIES = ['JPY', 'TWD'];
+function parseCurrency(v) {
+  const c = v === undefined || v === null || v === '' ? 'JPY' : String(v);
+  if (!CURRENCIES.includes(c)) bad('不支援的幣別');
+  return c;
+}
 
 function migrate() {
   const current = db.prepare('PRAGMA user_version').get().user_version;
@@ -300,6 +341,18 @@ route('DELETE', '/api/categories/:id', ({ params }) => {
   return { ok: true };
 });
 
+// 設定
+const getSetting = (key) => db.prepare('SELECT value FROM settings WHERE key = ?').get(key)?.value;
+route('GET', '/api/settings', () => ({ currency: getSetting('currency') || 'JPY', currencies: CURRENCIES }));
+route('PUT', '/api/settings', ({ body }) => {
+  if (body.currency !== undefined) {
+    if (!CURRENCIES.includes(body.currency)) bad('不支援的幣別');
+    db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run('currency', body.currency);
+  }
+  return { ok: true };
+});
+
 // 支出
 function attachItems(rows, table, fk) {
   if (!rows.length) return rows;
@@ -326,15 +379,15 @@ route('GET', '/api/expenses', ({ query }) => {
 function expenseFields(body) {
   const date = String(body.date || '');
   if (!DATE_RE.test(date)) bad('日期格式需為 YYYY-MM-DD');
-  return { date, note: String(body.note || '').trim(), ...withItems(body) };
+  return { date, note: String(body.note || '').trim(), currency: parseCurrency(body.currency), ...withItems(body) };
 }
 const insItem = db.prepare('INSERT INTO expense_items (expense_id, category_id, amount) VALUES (?, ?, ?)');
 
 route('POST', '/api/expenses', ({ body }) => {
   const f = expenseFields(body);
   return tx(() => {
-    const r = db.prepare('INSERT INTO expenses (date, amount, category_id, note) VALUES (?, ?, ?, ?)')
-      .run(f.date, f.amount, f.category_id, f.note);
+    const r = db.prepare('INSERT INTO expenses (date, amount, currency, category_id, note) VALUES (?, ?, ?, ?, ?)')
+      .run(f.date, f.amount, f.currency, f.category_id, f.note);
     const id = Number(r.lastInsertRowid);
     f.items.forEach((it) => insItem.run(id, it.category_id, it.amount));
     return { id };
@@ -344,8 +397,8 @@ route('POST', '/api/expenses', ({ body }) => {
 route('PUT', '/api/expenses/:id', ({ params, body }) => {
   const f = expenseFields(body);
   tx(() => {
-    const r = db.prepare('UPDATE expenses SET date = ?, amount = ?, category_id = ?, note = ? WHERE id = ?')
-      .run(f.date, f.amount, f.category_id, f.note, params.id);
+    const r = db.prepare('UPDATE expenses SET date = ?, amount = ?, currency = ?, category_id = ?, note = ? WHERE id = ?')
+      .run(f.date, f.amount, f.currency, f.category_id, f.note, params.id);
     if (r.changes === 0) notFound();
     db.prepare('DELETE FROM expense_items WHERE expense_id = ?').run(params.id);
     f.items.forEach((it) => insItem.run(params.id, it.category_id, it.amount));
@@ -359,29 +412,36 @@ route('DELETE', '/api/expenses/:id', ({ params }) => {
 });
 
 // 月統計：大項各自統計（整筆金額算在大項），children 是大項底下的細項拆分
+// 不同幣別不相加：total / byCategory 只算 currency 參數指定的幣別，currencies 是當月各幣別的合計
 route('GET', '/api/summary', ({ query }) => {
   const month = query.get('month') || currentMonth();
+  const cur = parseCurrency(query.get('currency'));
   const [from, to] = monthRange(month);
   const [pFrom, pTo] = monthRange(shiftMonth(month, -1));
-  const total = db.prepare('SELECT COALESCE(SUM(amount),0) AS t, COUNT(*) AS n FROM expenses WHERE date BETWEEN ? AND ?').get(from, to);
-  const prev = db.prepare('SELECT COALESCE(SUM(amount),0) AS t FROM expenses WHERE date BETWEEN ? AND ?').get(pFrom, pTo);
+  const currencies = Object.fromEntries(CURRENCIES.map((c) => [c, { total: 0, count: 0 }]));
+  for (const r of db.prepare(`SELECT currency, SUM(amount) AS t, COUNT(*) AS n FROM expenses
+      WHERE date BETWEEN ? AND ? GROUP BY currency`).all(from, to)) {
+    if (currencies[r.currency]) currencies[r.currency] = { total: r.t, count: r.n };
+  }
+  const total = { t: currencies[cur].total, n: currencies[cur].count };
+  const prev = db.prepare('SELECT COALESCE(SUM(amount),0) AS t FROM expenses WHERE currency = ? AND date BETWEEN ? AND ?').get(cur, pFrom, pTo);
   const byCategory = db.prepare(`
     SELECT c.id, c.name, c.color, SUM(e.amount) AS total, COUNT(*) AS count
     FROM expenses e JOIN categories c ON c.id = e.category_id
-    WHERE e.date BETWEEN ? AND ?
-    GROUP BY c.id ORDER BY total DESC`).all(from, to);
+    WHERE e.currency = ? AND e.date BETWEEN ? AND ?
+    GROUP BY c.id ORDER BY total DESC`).all(cur, from, to);
   const subs = db.prepare(`
     SELECT e.category_id AS parent, c.id, c.name, SUM(i.amount) AS total
     FROM expense_items i
     JOIN expenses e ON e.id = i.expense_id
     JOIN categories c ON c.id = i.category_id
-    WHERE e.date BETWEEN ? AND ?
-    GROUP BY e.category_id, c.id ORDER BY total DESC`).all(from, to);
+    WHERE e.currency = ? AND e.date BETWEEN ? AND ?
+    GROUP BY e.category_id, c.id ORDER BY total DESC`).all(cur, from, to);
   const unsplit = db.prepare(`
     SELECT e.category_id AS parent, SUM(e.amount) AS total
     FROM expenses e
-    WHERE e.date BETWEEN ? AND ? AND NOT EXISTS (SELECT 1 FROM expense_items i WHERE i.expense_id = e.id)
-    GROUP BY e.category_id`).all(from, to);
+    WHERE e.currency = ? AND e.date BETWEEN ? AND ? AND NOT EXISTS (SELECT 1 FROM expense_items i WHERE i.expense_id = e.id)
+    GROUP BY e.category_id`).all(cur, from, to);
   for (const c of byCategory) {
     c.children = subs.filter((s) => s.parent === c.id).map(({ id, name, total: t }) => ({ id, name, total: t }));
     const rest = unsplit.find((u) => u.parent === c.id);
@@ -390,7 +450,7 @@ route('GET', '/api/summary', ({ query }) => {
   const pending = db.prepare(`
     SELECT COUNT(*) AS n FROM recurring r WHERE r.active = 1 AND NOT EXISTS (
       SELECT 1 FROM expenses e WHERE e.recurring_id = r.id AND e.date BETWEEN ? AND ?)`).get(from, to).n;
-  return { month, total: total.t, count: total.n, prevTotal: prev.t, byCategory, pendingRecurring: pending };
+  return { month, currency: cur, currencies, total: total.t, count: total.n, prevTotal: prev.t, byCategory, pendingRecurring: pending };
 });
 
 // 近 N 個月趨勢
@@ -398,11 +458,12 @@ route('GET', '/api/trend', ({ query }) => {
   const end = query.get('month') || currentMonth();
   monthRange(end);
   const n = Math.min(Math.max(Number(query.get('months')) || 12, 1), 60);
+  const cur = parseCurrency(query.get('currency'));
   const start = shiftMonth(end, -(n - 1));
   const rows = db.prepare(`
     SELECT substr(date,1,7) AS month, SUM(amount) AS total
-    FROM expenses WHERE date BETWEEN ? AND ?
-    GROUP BY month`).all(`${start}-01`, `${end}-31`);
+    FROM expenses WHERE currency = ? AND date BETWEEN ? AND ?
+    GROUP BY month`).all(cur, `${start}-01`, `${end}-31`);
   const map = Object.fromEntries(rows.map((r) => [r.month, r.total]));
   return Array.from({ length: n }, (_, i) => {
     const m = shiftMonth(start, i);
@@ -420,15 +481,15 @@ function recurringFields(body) {
   const name = String(body.name || '').trim() || bad('請輸入名稱');
   const day = Number(body.day_of_month || 1);
   if (!Number.isInteger(day) || day < 1 || day > 31) bad('扣款日需為 1–31');
-  return { name, day, active: body.active === false ? 0 : 1, ...withItems(body) };
+  return { name, day, active: body.active === false ? 0 : 1, currency: parseCurrency(body.currency), ...withItems(body) };
 }
 const insRecItem = db.prepare('INSERT INTO recurring_items (recurring_id, category_id, amount) VALUES (?, ?, ?)');
 
 route('POST', '/api/recurring', ({ body }) => {
   const f = recurringFields(body);
   return tx(() => {
-    const r = db.prepare('INSERT INTO recurring (name, amount, category_id, day_of_month, active) VALUES (?, ?, ?, ?, ?)')
-      .run(f.name, f.amount, f.category_id, f.day, f.active);
+    const r = db.prepare('INSERT INTO recurring (name, amount, currency, category_id, day_of_month, active) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(f.name, f.amount, f.currency, f.category_id, f.day, f.active);
     const id = Number(r.lastInsertRowid);
     f.items.forEach((it) => insRecItem.run(id, it.category_id, it.amount));
     return { id };
@@ -438,8 +499,8 @@ route('POST', '/api/recurring', ({ body }) => {
 route('PUT', '/api/recurring/:id', ({ params, body }) => {
   const f = recurringFields(body);
   tx(() => {
-    const r = db.prepare('UPDATE recurring SET name = ?, amount = ?, category_id = ?, day_of_month = ?, active = ? WHERE id = ?')
-      .run(f.name, f.amount, f.category_id, f.day, f.active, params.id);
+    const r = db.prepare('UPDATE recurring SET name = ?, amount = ?, currency = ?, category_id = ?, day_of_month = ?, active = ? WHERE id = ?')
+      .run(f.name, f.amount, f.currency, f.category_id, f.day, f.active, params.id);
     if (r.changes === 0) notFound();
     db.prepare('DELETE FROM recurring_items WHERE recurring_id = ?').run(params.id);
     f.items.forEach((it) => insRecItem.run(params.id, it.category_id, it.amount));
@@ -460,12 +521,12 @@ route('POST', '/api/recurring/apply', ({ body }) => {
     SELECT * FROM recurring r WHERE r.active = 1 AND NOT EXISTS (
       SELECT 1 FROM expenses e WHERE e.recurring_id = r.id AND e.date BETWEEN ? AND ?)`).all(from, to),
   'recurring_items', 'recurring_id');
-  const ins = db.prepare('INSERT INTO expenses (date, amount, category_id, note, recurring_id) VALUES (?, ?, ?, ?, ?)');
+  const ins = db.prepare('INSERT INTO expenses (date, amount, currency, category_id, note, recurring_id) VALUES (?, ?, ?, ?, ?, ?)');
   const last = daysInMonth(month);
   tx(() => {
     for (const r of items) {
       const day = String(Math.min(r.day_of_month, last)).padStart(2, '0');
-      const id = Number(ins.run(`${month}-${day}`, r.amount, r.category_id, r.name, r.id).lastInsertRowid);
+      const id = Number(ins.run(`${month}-${day}`, r.amount, r.currency, r.category_id, r.name, r.id).lastInsertRowid);
       r.items.forEach((it) => insItem.run(id, it.category_id, it.amount));
     }
   });
@@ -475,11 +536,11 @@ route('POST', '/api/recurring/apply', ({ body }) => {
 // CSV 匯出（全部資料）
 route('GET', '/api/export.csv', ({ res }) => {
   const rows = attachItems(db.prepare(`
-    SELECT e.id, e.date, c.name AS category, e.amount, e.note
+    SELECT e.id, e.date, c.name AS category, e.amount, e.currency, e.note
     FROM expenses e JOIN categories c ON c.id = e.category_id ORDER BY e.date, e.id`).all(), 'expense_items', 'expense_id');
   const esc = (v) => `"${String(v).replace(/"/g, '""')}"`;
-  const csv = '﻿日期,分類,金額,細項,備註\n' + rows.map((r) => [
-    r.date, r.category, r.amount,
+  const csv = '﻿日期,分類,金額,幣別,細項,備註\n' + rows.map((r) => [
+    r.date, r.category, r.amount, r.currency,
     r.items.map((i) => `${i.category_name} ${i.amount}`).join('; '),
     r.note,
   ].map(esc).join(',')).join('\n');

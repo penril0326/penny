@@ -24,7 +24,6 @@
       <a class="brand" href="/" aria-label="penny 首頁"><span class="coin" aria-hidden="true">p</span>penny</a>
       <nav class="tabs" aria-label="頁面">
         <button type="button" data-tab="ledger" class="active">記帳</button>
-        <button type="button" data-tab="recurring">固定開銷</button>
         <button type="button" data-tab="trend">趨勢</button>
         <button type="button" data-tab="settings">分類</button>
       </nav>
@@ -37,8 +36,11 @@
 
     <div class="wrap hero" id="hero">
       <div class="hero-total">
-        <span class="hero-label" id="heroLabel">本月支出</span>
-        <div class="big"><span class="cur">NT$</span><span id="statTotal">0</span></div>
+        <div class="hero-top">
+          <span class="hero-label" id="heroLabel">本月支出</span>
+          <div class="view-cur" id="viewCur" role="tablist" aria-label="統計幣別"></div>
+        </div>
+        <div class="big"><span class="cur" id="heroSym">¥</span><span id="statTotal">0</span></div>
       </div>
       <dl class="hero-stats">
         <div><dt>較上月</dt><dd id="statCompare">—</dd></div>
@@ -51,11 +53,6 @@
   <main class="wrap">
     <!-- 記帳 -->
     <section id="tab-ledger" class="tab active">
-      <div class="banner" id="recurringBanner" hidden>
-        <span>這個月還有 <b id="pendingCount">0</b> 筆固定開銷沒記</span>
-        <button type="button" class="btn small" id="applyRecurring">一鍵帶入</button>
-      </div>
-
       <div class="ledger">
         <div class="col col-a">
           <div class="panel cal-panel">
@@ -81,10 +78,10 @@
               <button type="button" class="link" id="cancelEdit" hidden>取消編輯</button>
             </div>
             <input type="hidden" id="expId" />
-            <label class="amount-field">
-              <span class="cur">NT$</span>
+            <div class="amount-field">
+              <div class="cur-toggle" id="expCur" role="radiogroup" aria-label="幣別"></div>
               <input type="number" id="expAmount" inputmode="numeric" min="1" step="1" required placeholder="0" aria-label="金額" />
-            </label>
+            </div>
             <div class="picker" id="expPicker"></div>
             <div class="row">
               <label class="field"><span>日期</span><input type="date" id="expDate" required /></label>
@@ -104,43 +101,10 @@
       </div>
     </section>
 
-    <!-- 固定開銷 -->
-    <section id="tab-recurring" class="tab">
-      <div class="two">
-        <form class="panel" id="recurringForm" autocomplete="off">
-          <div class="panel-head">
-            <h2 id="recurringFormTitle">新增固定開銷</h2>
-            <button type="button" class="link" id="cancelRecurring" hidden>取消編輯</button>
-          </div>
-          <p class="hint">房租、電信、訂閱這類每月都會有的支出。設定好之後，記帳頁會提醒你一鍵帶入。</p>
-          <input type="hidden" id="recId" />
-          <label class="field"><span>名稱</span><input type="text" id="recName" required maxlength="50" placeholder="例如：房租" /></label>
-          <div class="row">
-            <label class="field grow"><span id="recAmountLabel">金額</span><input type="number" id="recAmount" inputmode="numeric" min="1" step="1" required /></label>
-            <label class="field"><span>每月幾號</span><input type="number" id="recDay" min="1" max="31" value="1" required /></label>
-          </div>
-          <div class="field"><span>分類</span><div class="picker" id="recPicker"></div></div>
-          <label class="check"><input type="checkbox" id="recActive" checked /> 啟用</label>
-          <div class="actions">
-            <button type="button" class="btn danger" id="deleteRecurring" hidden>刪除</button>
-            <button type="submit" class="btn primary">儲存</button>
-          </div>
-        </form>
-
-        <div class="panel">
-          <div class="panel-head">
-            <h2>每月固定</h2>
-            <span class="head-figure" id="recurringTotal">NT$ 0</span>
-          </div>
-          <ul id="recurringList" class="list"></ul>
-        </div>
-      </div>
-    </section>
-
     <!-- 趨勢 -->
     <section id="tab-trend" class="tab">
       <div class="panel">
-        <div class="panel-head"><h2 id="trendTitle">近 12 個月</h2></div>
+        <div class="panel-head"><h2 id="trendTitle">近 12 個月</h2><div class="view-cur on-light" id="trendCur" role="tablist" aria-label="統計幣別"></div></div>
         <div class="trend-stats" id="trendStats"></div>
         <div class="trend" id="trendChart"></div>
       </div>
