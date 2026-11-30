@@ -32,6 +32,8 @@
     categories: [],
     expenses: {},        // id -> expense
     expanded: new Set(), // 分類佔比中展開的大項
+    open: new Set(),     // 明細中展開的那幾筆
+    list: [],            // 目前月份的明細（照日期排序）
     view: stored('penny.view', 'JPY'),         // 統計（總額 / 月曆 / 分類 / 趨勢）用哪個幣別
     entryCur: stored('penny.currency', 'JPY'), // 記帳表單預設幣別：記住這台裝置上次用的
   };
@@ -73,14 +75,48 @@
     .sort((a, b) => a.archived - b.archived || a.sort_order - b.sort_order || a.id - b.id);
   const catById = (id) => state.categories.find((c) => c.id === Number(id));
 
-  // 細項顯示：單一細項 → 「餐飲 · 午餐」；多項 → 另起一行列出
-  function itemsMeta(row) {
-    if (row.items.length === 1) return `${esc(row.category_name)} · ${esc(row.items[0].category_name)}`;
-    return esc(row.category_name);
+  // ---------- 確認視窗 ----------
+  function confirmDialog({ title, body, ok = '確認', danger = false }) {
+    const d = $('#confirmDialog');
+    $('#confirmTitle').textContent = title;
+    $('#confirmBody').innerHTML = body;
+    const okBtn = $('#confirmOk');
+    okBtn.textContent = ok;
+    okBtn.classList.toggle('danger-fill', danger);
+    okBtn.classList.toggle('primary', !danger);
+    return new Promise((resolve) => {
+      d.returnValue = '';
+      d.addEventListener('close', () => resolve(d.returnValue === 'ok'), { once: true });
+      d.showModal();
+    });
   }
-  function itemsLine(row) {
-    if (row.items.length < 2) return '';
-    return `<div class="split-line">${row.items.map((i) => `${esc(i.category_name)} <b>${num(i.amount)}</b>`).join('<span class="sep">·</span>')}</div>`;
+
+  // 把一筆支出整理成要給人看的欄位（用來比對修改前後）
+  function describe(x) {
+    const cat = catById(x.category_id)?.name || '';
+    const items = x.items || [];
+    const subName = (i) => catById(i.category_id)?.name || i.category_name || '';
+    return {
+      日期: x.date,
+      分類: items.length === 1 ? `${cat} › ${subName(items[0])}` : cat,
+      金額: fmt(Number(x.amount), x.currency),
+      拆分: items.length > 1 ? items.map((i) => `${subName(i)} ${fmt(Number(i.amount), x.currency)}`).join('、') : '',
+      備註: String(x.note || '').trim(),
+    };
+  }
+  function diffHtml(before, after) {
+    const a = describe(before);
+    const b = describe(after);
+    const rows = Object.keys(a).filter((k) => a[k] !== b[k]).map((k) => `
+      <div class="diff-row"><span class="k">${k}</span>
+        <span class="v"><span class="old">${esc(a[k]) || '（無）'}</span><span class="arrow">→</span><span class="new">${esc(b[k]) || '（無）'}</span></span>
+      </div>`);
+    return rows.join('');
+  }
+  function summaryHtml(x) {
+    const d = describe(x);
+    return Object.entries(d).filter(([, v]) => v).map(([k, v]) => `
+      <div class="diff-row"><span class="k">${k}</span><span class="v">${esc(v)}</span></div>`).join('');
   }
 
   // ---------- 幣別按鈕（記帳表單） ----------
@@ -356,6 +392,7 @@
       api(`/api/expenses?month=${state.month}`),
     ]);
     state.expenses = Object.fromEntries(expenses.map((e) => [e.id, e]));
+    state.list = expenses;
     if (state.day && !state.day.startsWith(state.month)) state.day = null;
     renderHero(summary);
     renderCalendar(expenses.filter((e) => e.currency === state.view));
@@ -472,16 +509,31 @@
         last = e.date;
         head = `<li class="date-head"><span>${shortDate(e.date)}（${weekday(e.date)}）</span><b>${dayTotal(e.date)}</b></li>`;
       }
-      const title = e.note || (e.items.length === 1 ? e.items[0].category_name : e.category_name);
+      const hasItems = e.items.length > 0;
+      const open = state.open.has(e.id);
+      // 沒有細項：備註直接用小字放在大項下面
+      const rowNote = !hasItems && e.note ? `<span class="row-note">${esc(e.note)}</span>` : '';
+      // 展開：細項 + 金額，備註放在細項下面
+      const detail = !open ? '' : `
+        <div class="detail">
+          ${hasItems ? `<ul class="subs">${e.items.map((i) => `
+            <li><span class="sub-name">${esc(i.category_name)}</span><span class="sub-amt">${fmt(i.amount, e.currency)}</span></li>`).join('')}
+          </ul>` : ''}
+          ${hasItems && e.note ? `<p class="detail-note">${esc(e.note)}</p>` : ''}
+          <div class="detail-actions"><button type="button" class="btn small" data-act="edit">編輯這筆</button></div>
+        </div>`;
       return head + `
-        <li class="item ${String(e.id) === editing ? 'editing' : ''}" data-id="${e.id}" style="--c:${safeColor(e.category_color)}" tabindex="0">
-          <span class="ico"><span class="dot"></span></span>
-          <div>
-            <div class="title">${esc(title)}${e.recurring_id ? '<span class="tag">固定</span>' : ''}</div>
-            <div class="meta">${itemsMeta(e)}</div>
-            ${itemsLine(e)}
-          </div>
-          <span class="amount">${fmt(e.amount, e.currency)}</span>
+        <li class="item ${String(e.id) === editing ? 'editing' : ''} ${open ? 'open' : ''}" data-id="${e.id}" style="--c:${safeColor(e.category_color)}">
+          <button type="button" class="row" aria-expanded="${open}">
+            <span class="ico"><span class="dot"></span></span>
+            <span class="main">
+              <span class="title">${esc(e.category_name)}${e.recurring_id ? '<span class="tag">固定</span>' : ''}</span>
+              ${rowNote}
+            </span>
+            <span class="amount">${fmt(e.amount, e.currency)}</span>
+            <span class="chev" aria-hidden="true">›</span>
+          </button>
+          ${detail}
         </li>`;
     }).join('');
   }
@@ -524,8 +576,15 @@
       const v = expPicker.value();
       if (!(v.amount > 0)) throw new Error('請輸入金額');
       const body = { date: $('#expDate').value, note: $('#expNote').value, currency: expCur.value, ...v };
-      if (id) await api(`/api/expenses/${id}`, { method: 'PUT', body });
-      else await api('/api/expenses', { method: 'POST', body });
+      if (id) {
+        const changes = diffHtml(state.expenses[id], body);
+        if (!changes) { toast('沒有任何變更'); return; }
+        const ok = await confirmDialog({ title: '確認修改這筆紀錄？', body: changes, ok: '確認修改' });
+        if (!ok) return;
+        await api(`/api/expenses/${id}`, { method: 'PUT', body });
+      } else {
+        await api('/api/expenses', { method: 'POST', body });
+      }
       toast(id ? '已更新' : `已記下 ${fmt(Math.round(v.amount), body.currency)}`);
       const keepDate = body.date;
       resetExpenseForm();
@@ -539,7 +598,9 @@
 
   $('#deleteExpense').addEventListener('click', async () => {
     const e = state.expenses[$('#expId').value];
-    if (!e || !confirm(`刪除這筆 ${fmt(e.amount, e.currency)}（${e.note || e.category_name}）？`)) return;
+    if (!e) return;
+    const ok = await confirmDialog({ title: '確定刪除這筆紀錄？', body: summaryHtml(e), ok: '刪除', danger: true });
+    if (!ok) return;
     await api(`/api/expenses/${e.id}`, { method: 'DELETE' });
     toast('已刪除');
     resetExpenseForm();
@@ -548,23 +609,24 @@
 
   $('#expenseList').addEventListener('click', (e) => {
     const li = e.target.closest('.item');
-    if (li) editExpense(li.dataset.id);
-  });
-  $('#expenseList').addEventListener('keydown', (e) => {
-    const li = e.target.closest('.item');
-    if (li && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); editExpense(li.dataset.id); }
+    if (!li) return;
+    const id = Number(li.dataset.id);
+    if (e.target.closest('[data-act="edit"]')) return editExpense(id);
+    if (!e.target.closest('.row')) return;
+    if (state.open.has(id)) state.open.delete(id); else state.open.add(id);
+    renderList(state.list);
   });
 
   $('#calendar').addEventListener('click', (e) => {
     const cell = e.target.closest('.cal-day');
     if (!cell) return;
     state.day = state.day === cell.dataset.date ? null : cell.dataset.date;
-    if (!$('#expId').value) $('#expDate').value = defaultDate();
+    if ($('#expId').value) resetExpenseForm(); else $('#expDate').value = defaultDate();
     loadLedger();
   });
   $('#clearDay').addEventListener('click', () => {
     state.day = null;
-    if (!$('#expId').value) $('#expDate').value = defaultDate();
+    if ($('#expId').value) resetExpenseForm(); else $('#expDate').value = defaultDate();
     loadLedger();
   });
 
@@ -648,7 +710,7 @@
   function changeMonth(delta) {
     state.month = shiftMonth(state.month, delta);
     state.day = null;
-    if (!$('#expId').value) $('#expDate').value = defaultDate();
+    if ($('#expId').value) resetExpenseForm(); else $('#expDate').value = defaultDate();
     refresh();
   }
   $('#prevMonth').addEventListener('click', () => changeMonth(-1));
