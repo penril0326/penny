@@ -1,0 +1,13 @@
+# 本地開發用：從原始碼建置。docker compose -f compose.dev.yml up -d --build
+services:
+  penny:
+    build: .
+    image: penny:dev
+    container_name: penny
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=Asia/Taipei

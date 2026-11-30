@@ -60,13 +60,24 @@ That makes it painless to run on ARM-based NAS devices.
 
 ### With Docker (recommended)
 
+Prebuilt images for `linux/amd64` and `linux/arm64` are published to the GitHub Container Registry
+as `ghcr.io/penril0326/penny`. All you need is [`docker-compose.yml`](docker-compose.yml):
+
 ```bash
-git clone https://github.com/penril0326/penny.git
-cd penny
-docker compose up -d --build
+mkdir penny && cd penny
+curl -O https://raw.githubusercontent.com/penril0326/penny/main/docker-compose.yml
+docker compose up -d
 ```
 
 Then open <http://localhost:3000>.
+
+To build from source instead (for development):
+
+```bash
+git clone https://github.com/penril0326/penny.git
+cd penny
+docker compose -f compose.dev.yml up -d --build
+```
 
 ### With Node.js
 
@@ -94,9 +105,9 @@ penny is configured through environment variables. In Docker, set them in `docke
 ## Deploying on Synology NAS
 
 1. Install **Container Manager** from the Package Center (DSM 7.2+).
-2. Copy this repository to a folder on your NAS, for example `/docker/penny`.
+2. Create a folder such as `/docker/penny` and put only [`docker-compose.yml`](docker-compose.yml) in it.
 3. In Container Manager, go to **Project**, click **Create**, choose that folder, and select
-   *Use existing docker-compose.yml*.
+   *Use existing docker-compose.yml*. The image is downloaded from GHCR, so nothing is built on the NAS.
 4. Open `http://<your-nas-ip>:3000`.
 
 **Remote access.** If you want to reach penny from outside your home network, either:
@@ -112,11 +123,17 @@ All data is stored in the `data/` directory. Because SQLite runs in WAL mode, ba
 ## Updating
 
 ```bash
-git pull
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
 
-Your data in `data/` is not affected. Missing tables are created automatically on startup.
+On Synology: **Container Manager → Project → penny → Action → Build** pulls the latest image.
+Your data in `data/` is not affected. Database migrations run automatically on startup.
+
+## Releases
+
+Pushing a tag such as `v1.2.0` builds and publishes `ghcr.io/penril0326/penny:1.2.0`, `:1.2` and `:latest`.
+Every push to `main` publishes `:main` for testing. See [`.github/workflows/docker.yml`](.github/workflows/docker.yml).
 
 ## API
 
@@ -146,7 +163,9 @@ penny/
 │   ├── app.js           # Frontend logic
 │   └── style.css        # Styles (light / dark)
 ├── Dockerfile
-├── docker-compose.yml
+├── docker-compose.yml   # deploy: pulls the image from GHCR
+├── compose.dev.yml      # development: builds from source
+├── .github/workflows/   # builds and publishes the Docker image
 └── package.json
 ```
 

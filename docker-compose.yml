@@ -1,14 +1,14 @@
+# 部署用（例如 Synology Container Manager）：直接下載 GitHub 上建好的映像檔，資料夾裡只要有這個檔案就好。
 services:
   penny:
-    build: .
-    image: penny:latest
+    image: ghcr.io/penril0326/penny:latest
     container_name: penny
     restart: unless-stopped
     ports:
       # 左邊是 NAS（主機）上的 port，被占用的話改左邊就好，例如 "8380:3000"
       - "3000:3000"
     volumes:
-      # 資料庫放在專案資料夾的 data/ 底下，重建容器不會遺失
+      # 資料庫放在這個資料夾的 data/ 底下，更新或重建容器都不會遺失
       - ./data:/data
     environment:
       - TZ=Asia/Taipei
