@@ -1,0 +1,29 @@
+# penny + Cloudflare Tunnel：不用開任何 port，由 Cloudflare Access 先驗證身分再放行。
+# 同一個資料夾放一個 .env，內容：TUNNEL_TOKEN=<Cloudflare 給的 tunnel token>
+services:
+  penny:
+    image: ghcr.io/penril0326/penny:latest
+    container_name: penny
+    restart: unless-stopped
+    ports:
+      # 給家裡內網 / Tailscale 直接連用；只想透過 Cloudflare 存取的話可以整段拿掉
+      - "3000:3000"
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=Asia/Taipei
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/healthz"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: penny-cloudflared
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${TUNNEL_TOKEN}
+    depends_on:
+      - penny
