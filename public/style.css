@@ -132,6 +132,15 @@ input[type=number] { -moz-appearance: textfield; }
 .field input, .add-cat input[type=text] { font-size: 16px; background: var(--bg); border: 1px solid var(--line); border-radius: 9px; padding: 9px 11px; min-height: 42px; width: 100%; }
 .field input:focus, .add-cat input:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: transparent; }
 .field .chips { margin-bottom: 0; }
+/* 日期 + 備註：用 grid 鎖住欄寬，避免 iOS 日期欄的固有寬度把旁邊擠出去 */
+.meta-row { display: grid; grid-template-columns: minmax(0, 11em) minmax(0, 1fr); gap: 12px; }
+.meta-row .field { min-width: 0; }
+.field input[type=date] { min-width: 0; display: block; }
+@media (max-width: 640px) {
+  .meta-row { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .field input[type=date] { -webkit-appearance: none; appearance: none; text-align: left; }
+  .field input[type=date]::-webkit-date-and-time-value { text-align: left; }
+}
 .check { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; cursor: pointer; }
 .check input { width: 18px; height: 18px; accent-color: var(--accent); }
 .actions { display: flex; justify-content: flex-end; gap: 10px; }
