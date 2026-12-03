@@ -1,8 +1,9 @@
 name: Docker image
 
+# 只有推版本 tag（v1.2.3）才建映像檔；推 main 不會建。
+# 需要測試版時，可到 GitHub → Actions → Docker image → Run workflow 手動建（會產生 :main）。
 on:
   push:
-    branches: [main]
     tags: ['v*.*.*']
   workflow_dispatch:
 
